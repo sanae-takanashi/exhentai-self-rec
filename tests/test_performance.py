@@ -13,6 +13,33 @@ from exh_rec import db, personalized, recommender
 from exh_rec.exhentai import Gallery
 
 
+class LegacyDiversityTest(unittest.TestCase):
+    def test_refreshes_penalties_and_preserves_input_order_on_ties(self):
+        items = [
+            {"gid": "a", "score": 2.0, "tags": ["artist:x", "group:y"]},
+            {"gid": "b", "score": 2.0, "tags": ["artist:x"], "reasons": ["match"]},
+            {"gid": "c", "score": 1.55, "tags": ["artist:z"]},
+            {"gid": "d", "score": 1.9, "tags": ["artist:x", "group:y"]},
+        ]
+        # b ties c after a, and choosing b further lowers d's score.
+        result = recommender.diversify_ranked_galleries(items)
+        self.assertEqual(result, [
+            items[0], {**items[1], "score": 1.55, "reasons": ["match", "diversity -0.45"]},
+            items[2], {**items[3], "score": 0.55, "reasons": ["diversity -1.35"]},
+        ])
+        self.assertEqual(items[1]["reasons"], ["match"])
+        self.assertEqual(items[3]["score"], 1.9)
+
+    def test_penalty_work_is_bounded_even_when_all_scores_and_keys_match(self):
+        items = [{"gid": str(i), "score": 1.0, "tags": ["artist:same"]} for i in range(100)]
+        with patch.object(recommender, "diversity_penalty", wraps=recommender.diversity_penalty) as penalty:
+            result = recommender.diversify_ranked_galleries(items)
+        self.assertEqual([item["gid"] for item in result], [item["gid"] for item in items])
+        self.assertEqual([item["score"] for item in result[:6]], [1.0, 0.55, 0.1, -0.35, -0.5, -0.5])
+        # At most four distinct increases before the 1.5 cap, plus the final selection.
+        self.assertLessEqual(penalty.call_count, 5 * len(items))
+
+
 class PerformanceTest(unittest.TestCase):
     def setUp(self):
         self.path = Path(tempfile.mkdtemp(prefix="exh-rec-cache-test-")) / "fixture.sqlite3"
