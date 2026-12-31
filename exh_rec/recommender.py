@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import math
 import random
@@ -3639,27 +3640,26 @@ def diversify_ranked_galleries(scored: list[dict]) -> list[dict]:
         return scored
     if all(item.get("score_scale") in {"probability", "similarity", "trial-ranking"} for item in scored):
         return diversify_probability_ranked_galleries(scored)
-    remaining = list(scored)
-    cached_keys = {id(item): diversity_keys(item) for item in scored}
+    # Penalties only increase, so a stale score is an upper bound. Original
+    # positions break ties exactly as the left-to-right greedy scan did.
+    remaining = [(-float(item["score"]), i) for i, item in enumerate(scored)]
+    heapq.heapify(remaining)
+    cached_keys = [diversity_keys(item) for item in scored]
     selected: list[dict] = []
     seen: dict[str, int] = {}
     while remaining:
-        best_index = 0
-        best_score = None
-        best_penalty = 0.0
-        for index, item in enumerate(remaining):
-            penalty = diversity_penalty(item, seen, keys=cached_keys[id(item)])
-            adjusted = float(item["score"]) - penalty
-            if best_score is None or adjusted > best_score:
-                best_index = index
-                best_score = adjusted
-                best_penalty = penalty
-        item = remaining.pop(best_index)
-        item_keys = cached_keys[id(item)]
-        if best_penalty:
+        _, index = heapq.heappop(remaining)
+        item = scored[index]
+        item_keys = cached_keys[index]
+        penalty = diversity_penalty(item, seen, keys=item_keys)
+        adjusted = float(item["score"]) - penalty
+        if remaining and (-adjusted, index) > remaining[0]:
+            heapq.heappush(remaining, (-adjusted, index))
+            continue
+        if penalty:
             item = dict(item)
-            item["score"] = round(float(item["score"]) - best_penalty, 3)
-            item["reasons"] = [*item.get("reasons", []), f"diversity -{best_penalty:.2f}"][:5]
+            item["score"] = round(adjusted, 3)
+            item["reasons"] = [*item.get("reasons", []), f"diversity -{penalty:.2f}"][:5]
         selected.append(item)
         for key in item_keys:
             seen[key] = seen.get(key, 0) + 1
